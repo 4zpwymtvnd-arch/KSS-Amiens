@@ -366,6 +366,11 @@ function vBilan(d) {
     <div class="rec" style="margin-top:12px"><button class="recbtn" id="recb" ${D.consent ? '' : 'disabled'}>●</button><div><div class="timer" id="rect">00:00</div><div class="small muted" id="recs">${D.consent ? 'Touche pour démarrer. Garde l\'app ouverte pendant l\'enregistrement.' : 'Coche l\'accord du patient pour activer l\'enregistrement.'}</div></div></div>
     ${audios.length ? `<table class="l" style="margin-top:12px"><tbody>${audios.map((a, i) => `<tr><td class="small">${new Date(a.date).toLocaleString('fr-FR')}</td><td class="small">${fmtDuree(a.duree)}</td><td style="text-align:right"><button class="btn s sm" data-play="${a.id}">Écouter</button> <button class="btn s sm" data-share="${a.id}">Exporter</button> <button class="btn d sm" data-adel="${a.id}">Supprimer</button></td></tr><tr id="pl-${a.id}" style="display:none"><td colspan="3"></td></tr>`).join('')}</tbody></table>` : ''}
     <label class="f" style="margin-top:14px">Synthèse de l'entretien (transcription ou résumé collé depuis l'app Notes, ou saisie libre)${txt('synthese', 'Colle ici le résumé de l\'entretien…', 140)}</label>
+    <div class="row" style="margin-top:10px"><button class="btn n" id="autof">Remplir le bilan à partir de ce texte</button>
+    <details class="small"><summary style="cursor:pointer;color:var(--g4)">Mots-clés reconnus</summary><div class="muted" style="margin-top:6px;line-height:1.6">
+    Rubriques (en début de phrase) : <b>motif, mécanisme, antécédents, traitements, objectif du patient, localisation, observation, diagnostic kiné, objectifs, message</b>.<br>
+    Mesures : « EVA repos 2 activité 5 nuit 3 » · « genou droit » · « flexion gauche 140 droite 130 » · « quadriceps gauche 620 droit 540 » · « Lachman négatif, McMurray positif » · « IKDC 78 ».<br>
+    Plan : « renforcement, thérapie manuelle, dry needling, 15 séances, 2 par semaine » · « aucun drapeau rouge ».</div></details></div>
   </div>
 
   <div class="secbar"><h2>Motif de consultation</h2></div>
@@ -415,6 +420,7 @@ function vBilan(d) {
   $$('[data-mod]').forEach(c => c.onchange = () => { const k = c.dataset.mod; D.modules = c.checked ? [...new Set([...D.modules, k])] : D.modules.filter(x => x !== k); saveNow(); rerender(); });
   CUR.onCheck = (k, v) => { if (k === 'consent') D.consentAt = v ? new Date().toISOString() : null; if (k === 'flagsAucun' && v) D.flags = {}; if (k.startsWith('flags.') && v) D.flagsAucun = false; };
   bindAudio(d);
+  $('#autof').onclick = () => modalAutoFill(d);
   calcBilanUI(d);
 }
 function calcBilanUI(d) {
@@ -675,6 +681,124 @@ function calcAUI(d) {
   fill(o);
 }
 const cotesOK = D => D.cote && D.longueur?.[D.cote];
+
+/* =========================================================
+   REMPLISSAGE AUTOMATIQUE DU BILAN À PARTIR DU TEXTE (sur l'iPad, sans IA en ligne)
+   ========================================================= */
+const nrm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’']/g, ' ');
+const NUMW = { zero: 0, un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11, douze: 12, treize: 13, quatorze: 14, quinze: 15, seize: 16, vingt: 20, trente: 30, quarante: 40, cinquante: 50, soixante: 60 };
+const wordsToNums = t => t.replace(/\b(zero|une?|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt|trente|quarante|cinquante|soixante)\b/g, w => NUMW[w]).replace(/(\d+),(\d+)/g, '$1.$2');
+const RUBRIQUES = [
+  ['diagKine', ['diagnostic kinesitherapique', 'diagnostic kine', 'bilan diagnostique', 'conclusion']],
+  ['objPatient', ['objectifs? du patient', 'objectifs? patient', 'le patient souhaite', 'la patiente souhaite']],
+  ['objectifs', ['objectifs? de (la )?prise en charge', 'objectifs? therapeutiques?', 'objectifs?']],
+  ['motif', ['motif( de consultation)?', 'diagnostic medical', 'il vient pour', 'elle vient pour', 'consulte pour']],
+  ['mecanisme', ['mecanisme', 'histoire de la maladie', 'circonstances?', 'histoire']],
+  ['antecedents', ['antecedents?']],
+  ['traitements', ['traitements?', 'examens? complementaires?', 'imagerie']],
+  ['localisation', ['localisation', 'irradiation']],
+  ['observation', ['observation', 'a la palpation', 'palpation', 'inspection']],
+  ['message', ['message au medecin', 'message', 'a transmettre au medecin']],
+  [null, ['eva', 'douleur', 'plan( de traitement)?', 'aucun drapeau', 'pas de drapeau', 'drapeaux? rouges?', 'flexion', 'extension', 'quadriceps', 'ischio', 'force', 'mobilite', 'tests?', 'lachman', 'jobe', 'lasegue', 'ikdc', 'koos', 'il joue', 'elle joue', 'il pratique', 'elle pratique', '\\d+ seances', 'reevaluation', 'examen']]
+];
+const MOD_KW = { genou: ['genou', 'lca', 'menisque', 'rotul', 'ligamentoplastie'], cheville: ['cheville', 'entorse laterale', 'pied', 'achille', 'malleol', 'ligament lateral externe'], epaule: ['epaule', 'coiffe', 'luxation de l epaule', 'acromio'], lombaire: ['lombalgie', 'lombaire', 'sciatique', 'bas du dos', 'lumbago'], cervical: ['cervical', 'cervicalgie', 'nuque', 'torticolis'], hanche: ['hanche', 'aine\\b', 'pubalgie', 'adducteur'], cuisse: ['ischio', 'cuisse', 'dechirure musculaire', 'elongation', 'lesion musculaire'] };
+const ROW_ALIAS = {
+  'Flexion': ['flexion'], 'Extension (− = déficit, + = récurvatum)': ['extension'], 'Quadriceps': ['quadriceps', 'quadri'], 'Ischio-jambiers': ['ischio[s-]? ?jambiers', 'ischios?'],
+  'Knee-to-wall': ['knee to wall', 'genou au mur', 'flexion dorsale'], 'Flexion plantaire': ['flexion plantaire'], 'Éverseurs': ['everseurs?', 'eversion'], 'Inverseurs': ['inverseurs?', 'inversion'], 'Montées sur pointe unipodales': ['montees? sur (la )?pointe', 'heel raise', 'calf raise'],
+  'Abduction': ['abduction'], 'Rotation externe (RE1)': ['rotation externe', 're1'], 'Rotation interne à 90°': ['rotation interne'], 'Rotateurs externes': ['rotateurs externes'], 'Rotateurs internes': ['rotateurs internes'],
+  'Distance doigts-sol': ['distance doigts? sol', 'doigts? sol'], 'Schöber': ['schober'], 'Shirado-Ito (fléchisseurs)': ['shirado'], 'Biering-Sørensen (extenseurs)': ['sorensen'],
+  'Rotation': ['rotation'], 'Inclinaison': ['inclinaison'], 'Endurance des fléchisseurs profonds': ['flechisseurs profonds'],
+  'Rotation interne': ['rotation interne'], 'Rotation externe': ['rotation externe'], 'BKFO (genou-table)': ['bkfo', 'genou table'], 'Adducteurs': ['adducteurs'], 'Abducteurs': ['abducteurs'], 'Squeeze 45°': ['squeeze'],
+  'AKE (extension active du genou)': ['ake', 'extension active'], 'Ely (droit fémoral)': ['ely', 'droit femoral'], 'Nordic (force excentrique)': ['nordic']
+};
+const TEST_ALIAS = { 'Lachman': ['lachman'], 'Tiroir antérieur': ['tiroir anterieur'], 'Pivot shift': ['pivot shift', 'ressaut'], 'Tiroir postérieur': ['tiroir posterieur'], 'Valgus forcé à 30°': ['valgus force'], 'Varus forcé à 30°': ['varus force'], 'McMurray': ['mc ?murray'], 'Thessaly': ['thessaly'], 'Épanchement (signe du flot)': ['epanchement', 'choc rotulien', 'signe du flot'], 'Appréhension rotulienne': ['apprehension rotulienne', 'smillie'],
+  'Talar tilt': ['talar tilt', 'varus talien'], 'Squeeze test (syndesmose)': ['squeeze test', 'syndesmose'], 'Kleiger (rotation externe)': ['kleiger'], 'Critères d\'Ottawa': ['ottawa'], 'Thompson': ['thompson'],
+  'Jobe': ['jobe'], 'Patte': ['patte'], 'Belly press': ['belly press', 'gerber', 'lift off'], 'Hawkins-Kennedy': ['hawkins'], 'Neer': ['neer'], 'O\'Brien': ['o ?brien'], 'Appréhension': ['apprehension'], 'Relocation': ['relocation'], 'Speed': ['speed'], 'Cross-arm (AC)': ['cross ?arm'],
+  'Lasègue / SLR': ['lasegue', 'slr'], 'Lasègue croisé': ['lasegue croise'], 'Slump': ['slump'], 'Instabilité en procubitus': ['instabilite en procubitus', 'prone instability'], 'Déficit neurologique': ['deficit neurologique', 'deficit moteur'], 'Réflexes ostéotendineux anormaux': ['reflexes'],
+  'Spurling': ['spurling'], 'Distraction': ['distraction'], 'ULTT1 (médian)': ['ultt', 'tension neurale'], 'Flexion-rotation (C1-C2)': ['flexion rotation'],
+  'FADIR': ['fadir'], 'FABER': ['faber', 'patrick'], 'Palpation adducteurs': ['palpation (des )?adducteurs'], 'Palpation pubis': ['palpation (du )?pubis'], 'Thomas': ['thomas'], 'Ober': ['ober'], 'Trendelenburg': ['trendelenburg'],
+  'Palpation douloureuse': ['palpation douloureuse'], 'Étirement passif douloureux': ['etirement (passif )?douloureux'], 'Contraction isométrique douloureuse': ['contraction (isometrique )?douloureuse'], 'H-test / Askling': ['h test', 'askling'] };
+const QUEST_ALIAS = { 'IKDC subjectif': ['ikdc'], 'KOOS (moyenne)': ['koos'], 'Lysholm': ['lysholm'], 'ACL-RSI': ['acl ?rsi'], 'FAAM AVQ': ['faam (avq|adl)'], 'FAAM Sport': ['faam sport'], 'CAIT': ['cait'], 'ALR-RSI': ['alr ?rsi'], 'QuickDASH': ['quick ?dash', 'dash'], 'SPADI': ['spadi'], 'Score de Constant': ['constant'], 'SIRSI': ['sirsi'], 'Oswestry (ODI)': ['oswestry', 'odi'], 'EIFEL': ['eifel', 'roland morris'], 'STarT Back': ['start back'], 'FABQ': ['fabq'], 'NDI': ['ndi', 'neck disability'], 'HAGOS douleur': ['hagos douleur'], 'HAGOS sport': ['hagos sport'], 'iHOT-12': ['ihot'], 'FASH (ischios)': ['fash'] };
+const PLAN_KW = [['therapie manuelle', 'mobilisations?', 'massage'], ['renforcement', 'musculation'], ['propriocepti', 'neuromot', 'equilibre'], ['reathletisation', 'reprise de (la )?course', 'retour au terrain'], ['dry needling', 'puncture', 'physiotherapie invasive', '\\bepi\\b'], ['neuromodulation', 'electrotherapie', 'tens\\b'], ['taping', 'strapping', 'tape'], ['education', 'conseils'], ['auto ?exercices', 'programme a domicile', 'exercices a la maison'], ['drainage', 'cryotherapie', 'glace']];
+const FLAG_KW = [['perte de poids'], ['fievre', 'alteration de l etat general'], ['douleur(s)? nocturne(s)? non mecanique'], ['cancer'], ['deficit neurologique progressif'], ['sphincter', 'anesthesie en selle'], ['traumatisme (important|violent|majeur)']];
+const SIDE = '(gauche|droite?|g|d)';
+const side = w => /^g/.test(w) ? 'G' : 'D';
+function analyserTexte(brut, D) {
+  const t0 = nrm(brut); const t = wordsToNums(t0).replace(/\bmoins (\d)/g, '-$1'); const out = []; // [path, value, label]
+  const add = (p, v, l) => out.push([p, v, l]);
+  // 1. rubriques
+  const marks = [];
+  for (const [k, kws] of RUBRIQUES) for (const kw of kws) { const re = new RegExp(`(^|[.\\n!?;]\\s*)(${kw})\\s*(:|,|-|est|sont|=)?\\s*`, 'g'); let m; while ((m = re.exec(t0))) marks.push({ k, i: m.index + m[1].length, j: m.index + m[0].length }); }
+  marks.sort((a, b) => a.i - b.i || (b.j - b.i) - (a.j - a.i));
+  const used = []; for (const m of marks) if (!used.some(u => m.i < u.j && m.j > u.i)) used.push(m);
+  used.sort((a, b) => a.i - b.i);
+  // les rubriques renvoient le texte d'origine (accents conservés)
+  const orig = brut.replace(/(\d+),(\d+)/g, '$1.$2');
+  used.forEach((m, n) => { if (!m.k) return; const nl = brut.indexOf('\n', m.j); const end = Math.min(n + 1 < used.length ? used[n + 1].i : brut.length, nl >= 0 ? nl : brut.length); let seg = brut.slice(m.j, end).trim().replace(/^[:,\-\s]+/, '').replace(/[.;\s]+$/, ''); if (seg && seg.length > 1) add(m.k, seg.charAt(0).toUpperCase() + seg.slice(1), { diagKine: 'Diagnostic kiné', objPatient: 'Objectif du patient', objectifs: 'Objectifs', motif: 'Motif', mecanisme: 'Mécanisme', antecedents: 'Antécédents', traitements: 'Traitements / imagerie', localisation: 'Localisation', observation: 'Observation', message: 'Message au médecin' }[m.k]); });
+  // 2. régions et côté
+  const motifTxt = nrm(out.filter(o => ['motif', 'diagKine'].includes(o[0])).map(o => o[1]).join(' '));
+  const zone = motifTxt.trim() ? motifTxt : t;
+  const mods = Object.entries(MOD_KW).filter(([, kws]) => kws.some(k => new RegExp('\\b' + k).test(zone))).map(([k]) => k);
+  if (mods.length) add('modules', [...new Set([...(D.modules || []), ...mods])], 'Régions');
+  let mc = t.match(/(cote|genou|cheville|epaule|hanche|cuisse|pied|ischio[s-]? ?jambiers?|membre inferieur|membre superieur)\s+(lese|atteint|opere|blesse)?\s*(gauche|droite?)\b/);
+  if (mc) add('cote', side(mc[3]), 'Côté atteint');
+  else if (/bilateral/.test(t)) add('cote', 'B', 'Côté atteint');
+  // 3. EVA
+  const evaK = [['repos', 'au repos|repos'], ['activite', 'a l effort|effort|a l activite|activite|en activite'], ['nuit', 'la nuit|nuit|nocturne'], ['max', 'maximale?|max|pic']];
+  for (const [k, re] of evaK) { const m = t.match(new RegExp(`(eva|douleur|en)[^.\\d]{0,25}?(${re})\\s*(a|de|:|est de|=)?\\s*(\\d+(\\.\\d)?)\\s*(\\/|sur)?\\s*(10)?`)) || t.match(new RegExp(`(${re})\\s*(a|de|:|=)?\\s*(\\d+(\\.\\d)?)\\s*(\\/|sur)\\s*10`)); if (m) { const v = num(m[4] ?? m[3]); if (v != null && v <= 10) add('eva.' + k, v, 'EVA ' + k); } }
+  ['mecanique', 'inflammatoire', 'neuropathique', 'raideur matinale'].forEach((w, i) => { if (new RegExp(`douleur[^.]{0,30}${w}|${w}`).test(t) && !new RegExp(`(pas|non|sans)[^.]{0,15}${w}`).test(t)) add('doulType.' + i, true, 'Douleur ' + w); });
+  // 4. drapeaux rouges
+  if (/(aucun|pas de|sans|absence de) drapeaux? rouges?/.test(t)) add('flagsAucun', true, 'Aucun drapeau rouge');
+  else FLAG_KW.forEach((ks, i) => { if (ks.some(k => new RegExp(k).test(t) && !new RegExp(`(pas de|sans|aucune?|ni)\\s+(${k})`).test(t))) add('flags.' + i, true, FLAGS[i]); });
+  // 5. observation
+  [['oedeme', 'oedeme|gonflement|tumefaction'], ['hematome', 'hematome|ecchymose'], ['amyo', 'amyotrophie|fonte musculaire'], ['boiterie', 'boiterie|boite'], ['aides', 'bequilles?|cannes? anglaises?|deambulateur']].forEach(([k, re]) => { const m = t.match(new RegExp(`(pas d[e ]|sans|aucune?)?\\s*(${re})`)); if (m && !m[1]) add('obs.' + k, true, 'Observation : ' + m[2]); });
+  // 6. mesures, tests et questionnaires par région
+  const allMods = [...new Set([...(D.modules || []), ...mods])];
+  for (const m of allMods) {
+    const M = MODS[m];
+    [['rom', M.rom], ['force', M.force]].forEach(([sec, list]) => list.forEach(([lab, u, uni], i) => {
+      const al = (ROW_ALIAS[lab] || [nrm(lab)]).join('|');
+      if (uni) { const r = t.match(new RegExp(`(${al})[^.\\d]{0,20}?(\\d+(\\.\\d+)?)`)); if (r) add(`ex.${m}.${sec}${i}.v`, num(r[2]), `${M.lab} · ${lab}`); return; }
+      const re = new RegExp(`(${al})(?![a-z])[^.\\d]{0,25}?${SIDE}\\s*(:|a|de)?\\s*(-?\\d+(\\.\\d+)?)[^.\\d-]{0,15}?${SIDE}\\s*(:|a|de)?\\s*(-?\\d+(\\.\\d+)?)`);
+      const r = t.match(re);
+      if (r) { add(`ex.${m}.${sec}${i}.${side(r[2])}`, num(r[4]), `${M.lab} · ${lab} ${side(r[2]) === 'G' ? 'gauche' : 'droit'}`); add(`ex.${m}.${sec}${i}.${side(r[6])}`, num(r[8]), `${M.lab} · ${lab} ${side(r[6]) === 'G' ? 'gauche' : 'droit'}`); }
+    }));
+    M.tests.forEach((lab, i) => {
+      const al = (TEST_ALIAS[lab] || [nrm(lab)]).join('|');
+      const r = t.match(new RegExp(`(${al})(?![a-z])[^.]{0,25}?\\b(positif|positive|negatif|negative|non teste|douloureux|douloureuse|non douloureux)`));
+      if (r) { const v = /non teste/.test(r[2]) ? 'nt' : /^(neg|non dou)/.test(r[2]) ? 'neg' : 'pos'; add(`ex.${m}.t${i}`, v, `${M.lab} · ${lab} ${{ pos: 'positif', neg: 'négatif', nt: 'non testé' }[v]}`); }
+    });
+    M.quest.forEach(([lab], i) => { const al = (QUEST_ALIAS[lab] || [nrm(lab)]).join('|'); const r = t.match(new RegExp(`(${al})(?![a-z])[^.\\d]{0,15}?(\\d+(\\.\\d+)?)`)); if (r) add(`ex.${m}.q${i}`, num(r[2]), `${M.lab} · ${lab}`); });
+  }
+  // 7. plan et prise en charge
+  PLAN_KW.forEach((ks, i) => { if (ks.some(k => new RegExp('\\b' + k).test(t))) add('plan.' + i, true, 'Plan : ' + PLAN[i]); });
+  let r = t.match(/(\d+)\s*seances(?!\s*par)/); if (r) add('nbSeances', num(r[1]), 'Nombre de séances');
+  r = t.match(/(\d+)\s*(seances|fois)?\s*par semaine/); if (r && !/heure/.test(t.slice(Math.max(0, r.index - 3), r.index + r[0].length))) add('freq', num(r[1]), 'Séances par semaine');
+  r = t.match(/(\d+(\.\d)?)\s*h(eures?)?\s*(d entrainement|de sport)?\s*par semaine/); if (r) add('volume', num(r[1]), 'Volume sportif (h/sem)');
+  r = brut.match(/\b(?:Dr\.?|Docteur|docteur)\s+([A-ZÉÈ][\wéèëïîç-]+(?:\s+[A-ZÉÈ][\wéèëïîç-]+)?)/); if (r) add('prescripteur', 'Dr ' + r[1], 'Médecin prescripteur');
+  r = t.match(/bilan (initial|intermediaire|de fin)/); if (r) add('typeBilan', { initial: 'Bilan initial', intermediaire: 'Bilan intermédiaire', 'de fin': 'Bilan de fin de prise en charge' }[r[1]], 'Type de bilan');
+  if (/(post ?op|opere|operation|ligamentoplastie|chirurgie)/.test(t) && !/(pas|non|sans) (opere|d operation|de chirurgie)/.test(t)) add('chir', true, 'Prise en charge post-opératoire');
+  return out;
+}
+function modalAutoFill(d) {
+  const D = d.data; const src = D.synthese || '';
+  if (!src.trim()) { toast('Colle ou dicte d\'abord le texte de l\'entretien'); return; }
+  const res = analyserTexte(src, D);
+  if (!res.length) { toast('Aucune information reconnue dans le texte'); return; }
+  const cur = p => { const v = getPath(D, p); return v != null && v !== '' && !(Array.isArray(v) && !v.length) && v !== false; };
+  const show = v => v === true ? '✓' : Array.isArray(v) ? v.map(k => MODS[k]?.lab || k).join(', ') : ({ G: 'Gauche', D: 'Droit', B: 'Bilatéral', pos: '+', neg: '−', nt: 'NT' }[v] ?? String(v));
+  const m = document.createElement('div'); m.className = 'modal';
+  m.innerHTML = `<div class="card"><h2>Informations reconnues</h2><p class="small muted">Décoche ce que tu ne veux pas reporter. Les champs déjà remplis sont signalés.</p>
+  <div style="max-height:55vh;overflow:auto">${res.map(([p, v, l], i) => `<label class="ck on" style="margin-bottom:6px;align-items:flex-start"><input type="checkbox" data-af="${i}" checked><span><b>${esc(l)}</b>${cur(p) && p !== 'modules' ? ' <span class="tag">déjà rempli</span>' : ''}<br><span class="small">${esc(show(v)).slice(0, 220)}</span></span></label>`).join('')}</div>
+  <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn s" id="mx">Annuler</button><button class="btn p" id="mo">Remplir le bilan</button></div></div>`;
+  document.body.appendChild(m);
+  m.querySelector('#mx').onclick = () => m.remove();
+  m.querySelector('#mo').onclick = () => {
+    let n = 0; m.querySelectorAll('[data-af]').forEach(c => { if (!c.checked) return; const [p, v] = res[+c.dataset.af]; setPath(D, p, v); n++; });
+    if (D.flagsAucun) D.flags = {};
+    d.maj = new Date().toISOString(); saveNow(); m.remove(); rerender(); toast(`${n} champ${n > 1 ? 's' : ''} rempli${n > 1 ? 's' : ''} — vérifie le bilan avant le PDF`);
+  };
+}
 
 /* =========================================================
    PDF (impression iPad → Enregistrer dans Fichiers / Partager)
