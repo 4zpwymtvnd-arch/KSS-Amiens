@@ -625,23 +625,24 @@ function rerender() { const y = scrollY; route(); scrollTo(0, y); }
 function fill(map) { for (const [k, h] of Object.entries(map)) $$(`[data-c="${k}"]`).forEach(el => el.innerHTML = h); }
 
 /* ---------- navigation ---------- */
-const TABS = [['#/', 'Patients', 'p'], ['#/bilans', 'Bilans', 'bilan'], ['#/kstarts', 'K-STARTS', 'kstarts'], ['#/anklego', 'Ankle-GO', 'anklego'], ['#/reglages', 'Réglages', 'r']];
+const TABS = [['#/', 'Patients', 'p'], ['#/bilans', 'Bilans', 'bilan'], ['#/kstarts', 'K-STARTS', 'kstarts'], ['#/anklego', 'Ankle-GO', 'anklego'], ['#/course', 'Analyse de course', 'course'], ['#/reglages', 'Réglages', 'r']];
 function nav(on) {
   $('#nav').innerHTML = TABS.map(([h, l, k]) => `<a href="${h}" class="${k === on ? 'on' : ''}">${l}</a>`).join('');
   const R = db.reglages; const kb = $('#kact');
   kb.innerHTML = `<select id="ksel" title="Kiné qui utilise l'app">${R.kines.map(k => `<option value="${k.id}" ${k.id === R.kineActif ? 'selected' : ''}>${esc(nomK(k) || 'Sans nom')}</option>`).join('')}</select>`;
   $('#ksel').onchange = e => { R.kineActif = e.target.value; saveNow(); toast('Kiné : ' + nomK(getK(R.kineActif))); };
 }
-const TYPES = { bilan: 'Bilan', kstarts: 'K-STARTS', anklego: 'Ankle-GO' };
+const TYPES = { bilan: 'Bilan', kstarts: 'K-STARTS', anklego: 'Ankle-GO', course: 'Analyse de course' };
 function route() {
   stopRecIfLeaving();
   const p = (location.hash.slice(2) || '').split('/');
-  CUR = null;
+  CUR = null; COURSE_DOC = null;
   if (p[0] === 'patient' && getP(p[1])) return vPatient(getP(p[1]));
-  if (p[0] === 'doc' && getD(p[1])) { const d = getD(p[1]); return d.type === 'bilan' ? vBilan(d) : d.type === 'kstarts' ? vKstarts(d) : vAnkle(d); }
+  if (p[0] === 'doc' && getD(p[1])) { const d = getD(p[1]); return d.type === 'bilan' ? vBilan(d) : d.type === 'kstarts' ? vKstarts(d) : d.type === 'course' ? vCourse(d) : vAnkle(d); }
   if (p[0] === 'bilans') return vListe('bilan');
   if (p[0] === 'kstarts') return vListe('kstarts');
   if (p[0] === 'anklego') return vListe('anklego');
+  if (p[0] === 'course') return vListe('course');
   if (p[0] === 'reglages') return vReglages();
   return vPatients();
 }
@@ -697,6 +698,7 @@ function choisirPatient(type) {
   m.querySelector('#mn').onclick = () => { m.remove(); modalPatient(p => nouveauDoc(type, p.id)); };
 }
 function resumeDoc(d) {
+  if (d.type === 'course') { const R = (d.data && d.data.rows) || []; if (!R.length) return pill('gris'); const n = s => R.filter(r => r.s === s).length; const cad = R.find(r => r.k === 'cadence'); return esc(`${n('r')} écart(s) marqué(s) · ${n('o')} à surveiller${cad && cad.v ? ' · ' + String(cad.v).split(' (')[0] : ''}`); }
   if (d.type === 'kstarts') { const r = calcKstarts(d.data); return r.complet ? `${fmt(r.pct, 1)} % ${pill(r.statut)}` : pill('gris'); }
   if (d.type === 'anklego') { const r = calcAnkle(d.data); return r.complet ? `${r.total}/25 ${pill(r.statut)}` : pill('gris'); }
   return esc([MODS[(d.data.modules || [])[0]]?.lab, d.data.motif].filter(Boolean).join(' · ')).slice(0, 80);
@@ -706,7 +708,7 @@ function vPatient(p) {
   const D = db.docs.filter(d => d.patientId === p.id).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   $('#main').innerHTML = `<div class="row"><a class="btn s sm" href="#/">← Patients</a></div>
   <div class="card" style="margin-top:12px"><h1>${esc(nomP(p))}</h1><p class="muted" style="margin:0">${ageDe(p.ddn) != null ? ageDe(p.ddn) + ' ans · ' : ''}${esc(p.sport || '')} ${esc(p.niveau ? '· ' + p.niveau : '')}</p></div>
-  <div class="row" style="margin:6px 0 4px"><button class="btn p" data-new="bilan">+ Bilan</button><button class="btn n" data-new="kstarts">+ K-STARTS</button><button class="btn n" data-new="anklego">+ Ankle-GO</button></div>
+  <div class="row" style="margin:6px 0 4px"><button class="btn p" data-new="bilan">+ Bilan</button><button class="btn n" data-new="kstarts">+ K-STARTS</button><button class="btn n" data-new="anklego">+ Ankle-GO</button><button class="btn n" data-new="course">+ Analyse de course</button></div>
   <div class="secbar"><h2>Documents</h2></div>
   ${D.length ? `<table class="l"><tbody>${D.map(d => `<tr class="click" data-go="#/doc/${d.id}"><td style="width:110px">${fdate(d.date)}</td><td><span class="tag ${d.type === 'bilan' ? 'o' : ''}">${TYPES[d.type]}</span></td><td>${resumeDoc(d)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Aucun document pour ce patient.</div>'}
   <details class="card" style="margin-top:16px"><summary>Identité et contacts</summary><div style="margin-top:12px">${patientFields()}</div>
@@ -717,10 +719,35 @@ function vPatient(p) {
 function vListe(type) {
   nav(type);
   const D = db.docs.filter(d => d.type === type).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  const intro = { bilan: 'Bilan initial ou de réévaluation, avec enregistrement de l\'entretien et compte rendu PDF pour le médecin.', kstarts: 'Test de retour au sport après chirurgie du genou (Blakeney 2018) — compte rendu PDF pour le chirurgien.', anklego: 'Score de retour au sport après entorse latérale de cheville (Picot 2024), sur 25 points.' }[type];
+  const intro = { bilan: 'Bilan initial ou de réévaluation, avec enregistrement de l\'entretien et compte rendu PDF pour le médecin.', kstarts: 'Test de retour au sport après chirurgie du genou (Blakeney 2018) — compte rendu PDF pour le chirurgien.', anklego: 'Score de retour au sport après entorse latérale de cheville (Picot 2024), sur 25 points.', course: 'Analyse vidéo de la course sur tapis (face, profil, dos) : squelette automatique, grille d\'évaluation biomécanique inspirée de la Clinique du Coureur, interventions et compte rendu PDF.' }[type];
   $('#main').innerHTML = `<div class="secbar"><h2>${TYPES[type]}</h2><span class="sp"></span><button class="btn p" id="nd">+ Nouveau</button></div><p class="muted small" style="margin-top:-4px">${intro}</p>
   ${D.length ? `<table class="l"><thead><tr><th>Date</th><th>Patient</th><th>${type === 'bilan' ? 'Motif' : 'Résultat'}</th></tr></thead><tbody>${D.map(d => `<tr class="click" data-go="#/doc/${d.id}"><td style="width:110px">${fdate(d.date)}</td><td><b>${esc(nomP(getP(d.patientId)))}</b></td><td>${resumeDoc(d)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Aucun document pour l\'instant.</div>'}`;
   $('#nd').onclick = () => choisirPatient(type);
+}
+/* =========================================================
+   ANALYSE DE COURSE — module vidéo intégré (dossier course/)
+   ========================================================= */
+let COURSE_DOC = null;
+function courseInit() {
+  const d = COURSE_DOC, f = $('#cframe'); if (!d || !f || !f.contentWindow) return; const p = getP(d.patientId);
+  f.contentWindow.postMessage({ kss: 'init', patient: { nom: nomP(p), age: ageDe(p.ddn), sport: p.sport || '' }, date: d.date, kine: nomK(getK(d.kineId)), data: d.data || {} }, location.origin);
+}
+window.addEventListener('message', e => {
+  if (e.origin !== location.origin || !e.data || !COURSE_DOC) return; const m = e.data;
+  if (m.kss === 'ready') courseInit();
+  if (m.kss === 'save' && m.data) { COURSE_DOC.data = m.data; COURSE_DOC.maj = new Date().toISOString(); saveNow(); }
+});
+function vCourse(d) {
+  nav('course'); COURSE_DOC = d; const p = getP(d.patientId);
+  $('#main').innerHTML = `<div class="row"><a class="btn s sm" href="#/patient/${p.id}">← ${esc(nomP(p))}</a><span class="tag" style="margin-left:4px">Analyse de course</span><span style="flex:1"></span>
+  <label class="f" style="width:200px">Kiné signataire<select id="dkine">${db.reglages.kines.map(k => `<option value="${k.id}" ${k.id === getK(d.kineId).id ? 'selected' : ''}>${esc(nomK(k))}</option>`).join('')}</select></label>
+  <label class="f" style="width:170px">Date<input type="date" id="cdate" value="${esc(d.date)}"></label><button class="btn s sm" id="deld">Supprimer</button></div>
+  <iframe id="cframe" src="course/index.html?embed=1" title="Analyse de course" style="display:block;width:100%;height:calc(100vh - 190px);min-height:640px;border:0;border-radius:12px;margin-top:10px;background:#f3f3f1"></iframe>
+  <p class="muted small">Les vidéos restent sur l'appareil et ne sont pas conservées : la grille, les interventions et la conclusion sont enregistrées dans le dossier du patient. Génère le PDF depuis l'onglet « Interventions » de l'analyse.</p>`;
+  const meta = () => { const f = $('#cframe'); f && f.contentWindow && f.contentWindow.postMessage({ kss: 'meta', kine: nomK(getK(d.kineId)), date: d.date }, location.origin); };
+  $('#dkine').onchange = e => { d.kineId = e.target.value; saveNow(); meta(); };
+  $('#cdate').oninput = e => { d.date = e.target.value; saveNow(); meta(); };
+  $('#deld').onclick = () => { if (!confirm('Supprimer cette analyse de course ?')) return; db.docs = db.docs.filter(x => x.id !== d.id); saveNow(); location.hash = '#/patient/' + d.patientId; };
 }
 function docHead(d, titre) {
   const p = getP(d.patientId);
